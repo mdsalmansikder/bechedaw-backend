@@ -13,8 +13,13 @@ function buildListingFilter(query, { publicOnly = true } = {}) {
 
   if (publicOnly) {
     filter.status = { $in: PUBLIC_LISTING_STATUSES };
-  } else if (query.status && ["pending", "approved", "rejected", "sold", "active", "removed"].includes(query.status)) {
-    filter.status = query.status;
+  } else {
+    if (query.status && ["pending", "approved", "rejected", "sold", "active", "removed"].includes(query.status)) {
+      filter.status = query.status;
+    }
+    if (query.sellerId) {
+      filter.sellerId = toObjectId(query.sellerId, "sellerId");
+    }
   }
 
   if (query.category) {
@@ -279,6 +284,9 @@ export async function updateSellerListing(sellerId, listingId, body) {
   }
   if (String(existing.sellerId) !== String(ownerId)) {
     throw new ApiError(403, "Forbidden: you can only update your own listings");
+  }
+  if (["sold", "removed"].includes(existing.status)) {
+    throw new ApiError(400, `Cannot edit a listing with status '${existing.status}'`);
   }
 
   const ordersCol = getCollection(COLLECTIONS.ORDERS);

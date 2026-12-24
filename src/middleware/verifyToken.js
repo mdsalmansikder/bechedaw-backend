@@ -29,6 +29,7 @@ export async function verifyBetterAuthJwt(token) {
   const { payload } = await jwtVerify(token, getJWKS(), {
     issuer: env.jwtIssuer,
     audience: env.jwtAudience,
+    requiredClaims: ["exp", "sub"],
   });
   return payload;
 }

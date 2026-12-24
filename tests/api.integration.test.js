@@ -81,6 +81,7 @@ describe("Bechedaw.com Backend Integration & Security Suite", () => {
       const { payload } = await jwtVerify(token, localJWKS, {
         issuer: env.jwtIssuer,
         audience: env.jwtAudience,
+        requiredClaims: ["exp", "sub"],
       });
       return payload;
     });
@@ -507,5 +508,56 @@ describe("Bechedaw.com Backend Integration & Security Suite", () => {
       body: { listingId: ids.listing2Id, shippingAddress: "Dhaka" },
     });
     assert.equal(blocked.status, 403);
+  });
+
+  it("verifies audit fixes: admin search, sellerId filter, sold edit block, address validation, CORS, and JWT claims", async () => {
+    // 1. Admin can search orders by buyer email/name & invalid date returns 400
+    const orderByEmail = await api("GET", "/api/orders/admin/all?search=buyer2@bechedaw.test", {
+      token: tokens.admin,
+    });
+    assert.equal(orderByEmail.status, 200);
+    assert.equal(orderByEmail.json.data.length, 1);
+
+    const badDate = await api("GET", "/api/orders/admin/all?from=not-a-date", {
+      token: tokens.admin,
+    });
+    assert.equal(badDate.status, 400);
+
+    // 2. Admin can filter listings by sellerId
+    const sellerListings = await api("GET", `/api/listings/admin/all?sellerId=${ids.buyer1Id}`, {
+      token: tokens.admin,
+    });
+    assert.equal(sellerListings.status, 200);
+    assert.equal(sellerListings.json.data.length, 2);
+
+    // 3. Seller cannot edit a sold listing
+    const editSold = await api("PATCH", `/api/listings/${ids.listing1Id}`, {
+      token: tokens.buyer1,
+      body: { title: "Should fail on sold listing" },
+    });
+    assert.equal(editSold.status, 400);
+
+    // 4. Empty object shippingAddress rejected
+    const badAddress = await api("POST", "/api/orders", {
+      token: tokens.buyer1,
+      body: { listingId: ids.listing2Id, shippingAddress: {} },
+    });
+    assert.equal(badAddress.status, 400);
+
+    // 5. Disallowed CORS origin returns 403
+    const corsRes = await api("GET", "/api/health", {
+      headers: { Origin: "https://malicious.example.com" },
+    });
+    assert.equal(corsRes.status, 403);
+
+    // 6. JWT without exp claim is rejected with 401
+    const noExpJwt = await new SignJWT({ sub: "auth-buyer-1", email: "buyer1@bechedaw.test" })
+      .setProtectedHeader({ alg: "RS256", kid: "test-key-1" })
+      .setIssuedAt()
+      .setIssuer(env.jwtIssuer)
+      .setAudience(env.jwtAudience)
+      .sign(privateKey);
+    const noExpRes = await api("GET", "/api/users/me", { token: noExpJwt });
+    assert.equal(noExpRes.status, 401);
   });
 });

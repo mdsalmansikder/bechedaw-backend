@@ -55,14 +55,21 @@ export async function initiateCheckout(buyerId, body) {
 
   const transactionId = `TXN-${crypto.randomUUID()}`;
   const defaultOrigin = env.clientUrls[0] || "http://localhost:3000";
-  const resolvedSuccessUrl =
-    typeof successUrl === "string" && successUrl.startsWith("http")
-      ? successUrl
-      : `${defaultOrigin}/dashboard/user/orders/${order._id}?payment=success&session_id={CHECKOUT_SESSION_ID}`;
-  const resolvedCancelUrl =
-    typeof cancelUrl === "string" && cancelUrl.startsWith("http")
-      ? cancelUrl
-      : `${defaultOrigin}/dashboard/user/orders/${order._id}?payment=cancelled`;
+  const isAllowedRedirectUrl = (candidate) => {
+    if (typeof candidate !== "string") return false;
+    try {
+      const parsed = new URL(candidate);
+      return env.clientUrls.includes(parsed.origin);
+    } catch {
+      return false;
+    }
+  };
+  const resolvedSuccessUrl = isAllowedRedirectUrl(successUrl)
+    ? successUrl
+    : `${defaultOrigin}/dashboard/user/orders/${order._id}?payment=success&session_id={CHECKOUT_SESSION_ID}`;
+  const resolvedCancelUrl = isAllowedRedirectUrl(cancelUrl)
+    ? cancelUrl
+    : `${defaultOrigin}/dashboard/user/orders/${order._id}?payment=cancelled`;
 
   const stripe = getStripe();
   const session = await stripe.checkout.sessions.create({
@@ -188,6 +195,9 @@ export async function finalizePaidOrder({ orderId, stripeSessionId, transactionI
 }
 
 export async function handleStripeWebhook(rawBody, signature) {
+  if (!Buffer.isBuffer(rawBody)) {
+    throw new ApiError(400, "Webhook payload must be a raw JSON buffer");
+  }
   if (!signature) {
     throw new ApiError(400, "Missing stripe-signature header");
   }

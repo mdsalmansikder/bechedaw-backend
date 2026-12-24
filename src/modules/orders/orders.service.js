@@ -1,6 +1,7 @@
 import { COLLECTIONS, getCollection } from "../../config/db.js";
 import { ApiError } from "../../utils/ApiError.js";
 import { buildPaginationMeta } from "../../utils/response.js";
+import { escapeRegex } from "../../utils/sanitize.js";
 import { parsePagination, toObjectId } from "../../utils/validators.js";
 import { PUBLIC_LISTING_STATUSES } from "../listings/listings.service.js";
 import { createNotification } from "../notifications/notifications.service.js";
@@ -10,8 +11,15 @@ export async function createOrder(buyerId, body) {
   const listingObjId = toObjectId(listingId, "listingId");
   const buyerObjId = toObjectId(buyerId, "buyerId");
 
-  if (!shippingAddress || (typeof shippingAddress === "string" && shippingAddress.trim().length < 5)) {
-    throw new ApiError(400, "shippingAddress is required");
+  const isValidStringAddress = typeof shippingAddress === "string" && shippingAddress.trim().length >= 5;
+  const isValidObjectAddress =
+    shippingAddress &&
+    typeof shippingAddress === "object" &&
+    !Array.isArray(shippingAddress) &&
+    Object.values(shippingAddress).some((v) => typeof v === "string" && v.trim().length >= 2);
+
+  if (!isValidStringAddress && !isValidObjectAddress) {
+    throw new ApiError(400, "shippingAddress is required and must be a valid address");
   }
 
   const listingsCol = getCollection(COLLECTIONS.LISTINGS);
@@ -138,14 +146,30 @@ export async function getAdminOrders(query) {
   const match = {};
   if (query.from || query.to) {
     match.createdAt = {};
-    if (query.from) match.createdAt.$gte = new Date(query.from);
-    if (query.to) match.createdAt.$lte = new Date(query.to);
+    if (query.from) {
+      const fromDate = new Date(query.from);
+      if (Number.isNaN(fromDate.getTime())) throw new ApiError(400, "Invalid 'from' date");
+      match.createdAt.$gte = fromDate;
+    }
+    if (query.to) {
+      const toDate = new Date(query.to);
+      if (Number.isNaN(toDate.getTime())) throw new ApiError(400, "Invalid 'to' date");
+      match.createdAt.$lte = toDate;
+    }
   }
-  if (query.search && typeof query.search === "string") {
+  if (query.search && typeof query.search === "string" && query.search.trim()) {
     const trimmed = query.search.trim();
     if (/^[a-f\d]{24}$/i.test(trimmed)) {
       const objId = toObjectId(trimmed, "search");
       match.$or = [{ _id: objId }, { buyerId: objId }, { sellerId: objId }];
+    } else {
+      const regex = new RegExp(escapeRegex(trimmed), "i");
+      const matchedUsers = await getCollection(COLLECTIONS.USERS)
+        .find({ $or: [{ name: regex }, { email: regex }] }, { projection: { _id: 1 } })
+        .limit(50)
+        .toArray();
+      const userIds = matchedUsers.map((u) => u._id);
+      match.$or = [{ buyerId: { $in: userIds } }, { sellerId: { $in: userIds } }];
     }
   }
   return aggregateOrders(match, query);

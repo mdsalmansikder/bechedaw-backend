@@ -2,6 +2,7 @@ import express from "express";
 import cors from "cors";
 import { env } from "./config/env.js";
 import { getDB } from "./config/db.js";
+import { ApiError } from "./utils/ApiError.js";
 import { sanitizeRequest } from "./middleware/validateRequest.js";
 import { createRateLimiter } from "./middleware/rateLimiter.js";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
@@ -28,7 +29,7 @@ export function createApp() {
         if (!origin || env.clientUrls.includes(origin)) {
           return callback(null, true);
         }
-        return callback(new Error("CORS origin not allowed"));
+        return callback(new ApiError(403, "CORS origin not allowed"));
       },
       credentials: true,
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],

@@ -119,7 +119,7 @@ When pagination or metadata is present, `meta` is included:
 | `POST` | `/api/listings` | Required | `seller` (`approved`) | Create listing (`title`, `description`, `images[]`, `price`, `categoryId`, `condition`, `location`). Starts with `status: "pending"`. |
 | `PATCH` | `/api/listings/:id` | Required | `seller` (`approved`) | Update own listing (rejects price/destructive edits if confirmed/paid orders exist) |
 | `DELETE` | `/api/listings/:id` | Required | `seller` (`approved`) | Soft-remove or delete own listing without breaking historical order references |
-| `GET` | `/api/listings/admin/all` | Required | `admin` | All listings across platform with search/filter/sort/pagination |
+| `GET` | `/api/listings/admin/all` | Required | `admin` | All listings across platform with search/filter/sort/pagination (`?sellerId=&status=&...`) |
 | `PATCH` | `/api/listings/:id/moderate` | Required | `admin` | Approve/reject (`{ "status": "approved" \| "rejected" }`) + notify seller |
 | `PATCH` | `/api/listings/:id/feature` | Required | `admin` | Feature/unfeature (`{ "isFeatured": true \| false }`) |
 | `DELETE` | `/api/listings/:id/admin` | Required | `admin` | Remove inappropriate listing |
@@ -146,7 +146,7 @@ When pagination or metadata is present, `meta` is included:
 | `PATCH` | `/api/orders/:id/ship` | Required | `seller` (`approved`) | Mark paid/confirmed order as `shipped` + notify buyer |
 | `PATCH` | `/api/orders/:id/deliver` | Required | `user`, `seller` | Buyer marks `shipped` order as `delivered` (or seller if applicable) + notify |
 | `PATCH` | `/api/orders/:id/cancel` | Required | `user`, `seller`, `admin` | Cancel permitted `pending`/`unpaid` order |
-| `GET` | `/api/orders/admin/all` | Required | `admin` | All orders (`?search=&status=&paymentStatus=&from=&to=&page=&limit=`) |
+| `GET` | `/api/orders/admin/all` | Required | `admin` | All orders (`?search=<orderId\|userName\|email>&status=&paymentStatus=&from=&to=&page=&limit=`) |
 | `PATCH` | `/api/orders/:id/refund` | Required | `admin` | Process refund for paid/eligible order |
 
 ---

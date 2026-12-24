@@ -128,17 +128,26 @@ async function callGeminiApi(promptText) {
     env.geminiModel
   )}:generateContent?key=${encodeURIComponent(env.geminiApiKey)}`;
 
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [{ role: "user", parts: [{ text: promptText }] }],
-      generationConfig: {
-        temperature: 0.3,
-        maxOutputTokens: 512,
-      },
-    }),
-  });
+  let response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(15000),
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: promptText }] }],
+        generationConfig: {
+          temperature: 0.3,
+          maxOutputTokens: 512,
+        },
+      }),
+    });
+  } catch (err) {
+    if (err?.name === "TimeoutError" || err?.name === "AbortError") {
+      throw new ApiError(504, "AI service request timed out. Please try again.");
+    }
+    throw new ApiError(502, "Unable to reach the AI service");
+  }
 
   if (response.status === 429) {
     throw new ApiError(429, "AI Assistant is temporarily rate-limited. Please try again shortly.");
