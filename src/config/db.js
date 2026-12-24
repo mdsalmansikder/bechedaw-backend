@@ -35,6 +35,23 @@ export async function connectDB(uri = env.mongodbUri, dbName = env.dbName) {
   if (!trimmedUri.startsWith("mongodb://") && !trimmedUri.startsWith("mongodb+srv://")) {
     throw new Error("Invalid MONGODB_URI format. Must start with 'mongodb://' or 'mongodb+srv://'.");
   }
+  if (/<[^>]+>/.test(trimmedUri)) {
+    throw new Error(
+      "MONGODB_URI contains placeholder values. Replace <username>, <password>, and <cluster> with your actual MongoDB connection details."
+    );
+  }
+  if (trimmedUri.startsWith("mongodb+srv://")) {
+    const afterScheme = trimmedUri.slice("mongodb+srv://".length);
+    const hostAndPath = afterScheme.includes("@")
+      ? afterScheme.slice(afterScheme.lastIndexOf("@") + 1)
+      : afterScheme;
+    const hostPart = hostAndPath.split(/[/?]/)[0];
+    if (/:\d+/.test(hostPart)) {
+      throw new Error(
+        "Invalid MONGODB_URI: 'mongodb+srv://' URIs cannot contain a port number (such as ':27017'). Remove the port from the cluster hostname."
+      );
+    }
+  }
 
   const resolvedDbName = (typeof dbName === "string" && dbName.trim()) || "bechedaw_db";
   const nextClient = new MongoClient(trimmedUri, {

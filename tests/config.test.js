@@ -17,5 +17,13 @@ describe("MongoDB Configuration & Connection Validation", () => {
       () => connectDB("http://localhost:27017", "bechedaw_db"),
       /Invalid MONGODB_URI format/
     );
+    await assert.rejects(
+      () => connectDB("mongodb+srv://<username>:<password>@<cluster>.mongodb.net", "bechedaw_db"),
+      /MONGODB_URI contains placeholder values/
+    );
+    await assert.rejects(
+      () => connectDB("mongodb+srv://user:pass@cluster0.mongodb.net:27017/", "bechedaw_db"),
+      /cannot contain a port number/
+    );
   });
 });
