@@ -1,5 +1,10 @@
+import { execFile } from "node:child_process";
+import dns from "node:dns";
+import { promisify } from "node:util";
 import { MongoClient } from "mongodb";
 import { env } from "./env.js";
+
+const execFileAsync = promisify(execFile);
 
 let client = null;
 let dbInstance = null;
@@ -22,12 +27,7 @@ export function redactMongoUri(text) {
   return String(text || "").replace(/(mongodb(?:\+srv)?:\/\/)([^/@\s]+@)/gi, "$1***:***@");
 }
 
-/**
- * Connect to MongoDB using the native driver and ensure indexes.
- */
-export async function connectDB(uri = env.mongodbUri, dbName = env.dbName) {
-  if (dbInstance) return dbInstance;
-
+function validateMongoUri(uri) {
   const trimmedUri = typeof uri === "string" ? uri.trim() : "";
   if (!trimmedUri) {
     throw new Error("MONGODB_URI is not configured. Please set it in .env.");
@@ -41,20 +41,99 @@ export async function connectDB(uri = env.mongodbUri, dbName = env.dbName) {
     );
   }
   if (trimmedUri.startsWith("mongodb+srv://")) {
-    const afterScheme = trimmedUri.slice("mongodb+srv://".length);
-    const hostAndPath = afterScheme.includes("@")
-      ? afterScheme.slice(afterScheme.lastIndexOf("@") + 1)
-      : afterScheme;
-    const hostPart = hostAndPath.split(/[/?]/)[0];
+    const hostPart = extractSrvHost(trimmedUri);
     if (/:\d+/.test(hostPart)) {
       throw new Error(
         "Invalid MONGODB_URI: 'mongodb+srv://' URIs cannot contain a port number (such as ':27017'). Remove the port from the cluster hostname."
       );
     }
   }
+  return trimmedUri;
+}
 
-  const resolvedDbName = (typeof dbName === "string" && dbName.trim()) || "bechedaw_db";
-  const nextClient = new MongoClient(trimmedUri, {
+function extractSrvHost(uri) {
+  const afterScheme = uri.slice("mongodb+srv://".length);
+  const hostAndPath = afterScheme.includes("@")
+    ? afterScheme.slice(afterScheme.lastIndexOf("@") + 1)
+    : afterScheme;
+  return hostAndPath.split(/[/?]/)[0];
+}
+
+async function getWindowsDnsServers() {
+  if (process.platform !== "win32") return [];
+  try {
+    const { stdout } = await execFileAsync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.ServerAddresses.Count -gt 0 } | ForEach-Object { $_.ServerAddresses }) -join ','",
+      ],
+      { timeout: 3000 }
+    );
+    return stdout
+      .trim()
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s && s !== "127.0.0.1");
+  } catch {
+    return [];
+  }
+}
+
+function isDnsSrvError(err) {
+  const msg = String(err?.message || "");
+  return /querySrv|queryTxt|ECONNREFUSED|ETIMEOUT|ENOTFOUND|ESERVFAIL/i.test(msg);
+}
+
+async function resolveSrvAndTxt(host, servers = null) {
+  const resolver = new dns.promises.Resolver();
+  if (Array.isArray(servers) && servers.length > 0) {
+    resolver.setServers(servers);
+  }
+  await resolver.resolveSrv(`_mongodb._tcp.${host}`);
+  await resolver.resolveTxt(host).catch(() => null);
+}
+
+/**
+ * Ensure Node's c-ares DNS resolver can query SRV/TXT records for mongodb+srv:// URIs.
+ * Handles Windows environments where Node defaults to 127.0.0.1 while the active adapter uses another local/upstream DNS.
+ */
+async function ensureSrvDnsResolution(srvHost) {
+  if (env.mongodbDnsServers.length > 0) {
+    dns.setServers(env.mongodbDnsServers);
+    return;
+  }
+
+  try {
+    await resolveSrvAndTxt(srvHost);
+    return;
+  } catch (initialErr) {
+    if (!isDnsSrvError(initialErr)) {
+      return;
+    }
+  }
+
+  const winServers = await getWindowsDnsServers();
+  const candidates = [
+    winServers.length > 0 ? winServers : null,
+    ["1.1.1.1", "8.8.8.8"],
+  ].filter(Boolean);
+
+  for (const servers of candidates) {
+    try {
+      await resolveSrvAndTxt(srvHost, servers);
+      dns.setServers(servers);
+      return;
+    } catch {
+      // Try next DNS candidate
+    }
+  }
+}
+
+async function connectWithUri(uri, resolvedDbName) {
+  const nextClient = new MongoClient(uri, {
     maxPoolSize: 20,
     serverSelectionTimeoutMS: 10000,
   });
@@ -70,6 +149,41 @@ export async function connectDB(uri = env.mongodbUri, dbName = env.dbName) {
     await nextClient.close().catch(() => {});
     client = null;
     dbInstance = null;
+    throw err;
+  }
+}
+
+/**
+ * Connect to MongoDB using the native driver and ensure indexes.
+ */
+export async function connectDB(uri = env.mongodbUri, dbName = env.dbName) {
+  if (dbInstance) return dbInstance;
+
+  const trimmedUri = validateMongoUri(uri);
+  const resolvedDbName = (typeof dbName === "string" && dbName.trim()) || "bechedaw_db";
+
+  if (trimmedUri.startsWith("mongodb+srv://")) {
+    await ensureSrvDnsResolution(extractSrvHost(trimmedUri));
+  }
+
+  try {
+    return await connectWithUri(trimmedUri, resolvedDbName);
+  } catch (err) {
+    if (
+      trimmedUri.startsWith("mongodb+srv://") &&
+      isDnsSrvError(err) &&
+      env.mongodbUriStandard
+    ) {
+      const standardUri = validateMongoUri(env.mongodbUriStandard);
+      try {
+        return await connectWithUri(standardUri, resolvedDbName);
+      } catch (fallbackErr) {
+        throw new Error(
+          `MongoDB connection failed (${resolvedDbName}): ${redactMongoUri(fallbackErr?.message)}`
+        );
+      }
+    }
+
     throw new Error(`MongoDB connection failed (${resolvedDbName}): ${redactMongoUri(err?.message)}`);
   }
 }

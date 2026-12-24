@@ -12,16 +12,20 @@ if (fs.existsSync(ENV_PATH)) {
   dotenv.config();
 }
 
-const parseOrigins = (value) =>
-  (value || "http://localhost:3000")
+const parseCsv = (value) =>
+  (value || "")
     .split(",")
-    .map((origin) => origin.trim())
+    .map((item) => item.trim())
     .filter(Boolean);
+
+const parseOrigins = (value) => parseCsv(value || "http://localhost:3000");
 
 export const env = {
   port: Number(process.env.PORT) || 5000,
   nodeEnv: process.env.NODE_ENV || "development",
   mongodbUri: (process.env.MONGODB_URI || "").trim(),
+  mongodbUriStandard: (process.env.MONGODB_URI_STANDARD || "").trim(),
+  mongodbDnsServers: parseCsv(process.env.MONGODB_DNS_SERVERS),
   dbName: (process.env.DB_NAME || "bechedaw_db").trim(),
   clientUrls: parseOrigins(process.env.CLIENT_URL),
   betterAuthUrl: (process.env.BETTER_AUTH_URL || "http://localhost:3000").replace(/\/+$/, ""),

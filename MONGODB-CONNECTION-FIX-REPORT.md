@@ -66,15 +66,20 @@ STRIPE_WEBHOOK_SECRET=
 
 ## 6. MongoDB Connection & Suite Test Results
 
-- **`npm test`:** **12/12 tests passed** across 2 suites (`tests/api.integration.test.js` using the in-memory DB adapter + `tests/config.test.js` testing URI validation and credential redaction).
-- **Live MongoDB Atlas Connection:** **Not verified** — `my-backend-server/.env` does not exist yet and outbound MongoDB Atlas SRV DNS (`querySrv ECONNREFUSED`) is blocked in this sandbox environment.
+- **`npm test`:** **12/12 tests passed** across 2 suites (`tests/api.integration.test.js` + `tests/config.test.js`).
+- **Live MongoDB Atlas Connection:** **VERIFIED (`{ ok: 1 }`)** on database `bechedaw_db` (`cluster0.le5vevw.mongodb.net`), with all **8 collections** (`categories`, `listings`, `notifications`, `orders`, `payments`, `reviews`, `sellerApplications`, `users`) and all indexes created and confirmed.
+- **Root DNS Cause Diagnosed:** On Windows, Node.js `c-ares` (`dns.getServers()`) defaulted to `['127.0.0.1']` while the active Wi-Fi adapter used local DNS proxy addresses (`127.0.2.2`, `127.0.2.3`). `ensureSrvDnsResolution()` in `src/config/db.js` automatically detects active Windows DNS servers (or `MONGODB_DNS_SERVERS` / `1.1.1.1`, `8.8.8.8`) when `querySrv` fails, and `MONGODB_URI_STANDARD` is also supported as an optional `mongodb://` seedlist fallback.
 
 ---
 
 ## 7. Server Startup Result
 
-Running `node server.js` without `.env` fails fast before binding Express and outputs:
-`Error: MONGODB_URI is not configured. No .env file found in the backend root. Copy .env.example to .env and set MONGODB_URI.`
+Running `node server.js` connected to MongoDB Atlas and started Express on port `5000`:
+- `GET /api/health` → `200` (`"database": "connected"`)
+- `GET /api/categories` → `200`
+- `GET /api/listings` → `200`
+- `GET /api/users/me` (no token) → `401`
+- `GET /api/unknown` → `404`
 
 ---
 
