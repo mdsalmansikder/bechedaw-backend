@@ -1,0 +1,103 @@
+{
+  "info": {
+    "name": "Bechedaw.com Backend API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Complete API collection for Bechedaw.com Community Buy & Sell Marketplace"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:5000/api" },
+    { "key": "token", "value": "" },
+    { "key": "categoryId", "value": "" },
+    { "key": "listingId", "value": "" },
+    { "key": "orderId", "value": "" }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+  },
+  "item": [
+    {
+      "name": "Health Check",
+      "request": { "method": "GET", "url": "{{baseUrl}}/health" }
+    },
+    {
+      "name": "Users - Get Me",
+      "request": { "method": "GET", "url": "{{baseUrl}}/users/me" }
+    },
+    {
+      "name": "Users - Update Me",
+      "request": {
+        "method": "PATCH",
+        "url": "{{baseUrl}}/users/me",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"name\": \"Updated Name\",\n  \"phone\": \"+8801700000000\",\n  \"address\": \"Dhaka, Bangladesh\"\n}" }
+      }
+    },
+    {
+      "name": "Seller Applications - Apply",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/seller-applications",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"businessName\": \"Dhaka Deals\",\n  \"businessDescription\": \"Pre-owned electronics and gadgets\",\n  \"nidOrDocument\": \"https://example.com/nid.png\"\n}" }
+      }
+    },
+    {
+      "name": "Categories - List Active",
+      "request": { "method": "GET", "url": "{{baseUrl}}/categories" }
+    },
+    {
+      "name": "Listings - Search & Filter",
+      "request": { "method": "GET", "url": "{{baseUrl}}/listings?search=phone&condition=used&sort=newest&page=1&limit=12" }
+    },
+    {
+      "name": "Listings - Create (Approved Seller)",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/listings",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"title\": \"iPhone 13 Pro\",\n  \"description\": \"Clean used condition, 128GB\",\n  \"images\": [\"https://example.com/iphone.jpg\"],\n  \"price\": 28000,\n  \"categoryId\": \"{{categoryId}}\",\n  \"condition\": \"used\",\n  \"location\": \"Dhaka\"\n}" }
+      }
+    },
+    {
+      "name": "Orders - Create",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/orders",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"listingId\": \"{{listingId}}\",\n  \"shippingAddress\": \"Dhanmondi, Dhaka\"\n}" }
+      }
+    },
+    {
+      "name": "Payments - Initiate Stripe Checkout",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/payments/checkout",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"orderId\": \"{{orderId}}\"\n}" }
+      }
+    },
+    {
+      "name": "Reviews - Create (Delivered Order)",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/reviews",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"orderId\": \"{{orderId}}\",\n  \"rating\": 5,\n  \"comment\": \"Great product and smooth delivery!\"\n}" }
+      }
+    },
+    {
+      "name": "AI Assistant - Chat",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/ai/chat",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\n  \"message\": \"I need a used phone under 30000 BDT in Dhaka\"\n}" }
+      }
+    },
+    {
+      "name": "Analytics - Admin Dashboard",
+      "request": { "method": "GET", "url": "{{baseUrl}}/analytics/admin" }
+    }
+  ]
+}
