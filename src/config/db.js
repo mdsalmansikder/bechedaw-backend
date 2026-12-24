@@ -16,23 +16,45 @@ export const COLLECTIONS = {
 };
 
 /**
+ * Redact credentials from any MongoDB URI if present in error messages.
+ */
+export function redactMongoUri(text) {
+  return String(text || "").replace(/(mongodb(?:\+srv)?:\/\/)([^/@\s]+@)/gi, "$1***:***@");
+}
+
+/**
  * Connect to MongoDB using the native driver and ensure indexes.
  */
 export async function connectDB(uri = env.mongodbUri, dbName = env.dbName) {
   if (dbInstance) return dbInstance;
-  if (!uri) {
-    throw new Error("MONGODB_URI is not configured");
+
+  const trimmedUri = typeof uri === "string" ? uri.trim() : "";
+  if (!trimmedUri) {
+    throw new Error("MONGODB_URI is not configured. Please set it in .env.");
+  }
+  if (!trimmedUri.startsWith("mongodb://") && !trimmedUri.startsWith("mongodb+srv://")) {
+    throw new Error("Invalid MONGODB_URI format. Must start with 'mongodb://' or 'mongodb+srv://'.");
   }
 
-  client = new MongoClient(uri, {
+  const resolvedDbName = (typeof dbName === "string" && dbName.trim()) || "bechedaw_db";
+  const nextClient = new MongoClient(trimmedUri, {
     maxPoolSize: 20,
     serverSelectionTimeoutMS: 10000,
   });
 
-  await client.connect();
-  dbInstance = client.db(dbName);
-  await ensureIndexes(dbInstance);
-  return dbInstance;
+  try {
+    await nextClient.connect();
+    const nextDb = nextClient.db(resolvedDbName);
+    await ensureIndexes(nextDb);
+    client = nextClient;
+    dbInstance = nextDb;
+    return dbInstance;
+  } catch (err) {
+    await nextClient.close().catch(() => {});
+    client = null;
+    dbInstance = null;
+    throw new Error(`MongoDB connection failed (${resolvedDbName}): ${redactMongoUri(err?.message)}`);
+  }
 }
 
 /**
