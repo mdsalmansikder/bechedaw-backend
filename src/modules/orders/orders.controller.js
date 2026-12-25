@@ -14,6 +14,19 @@ export async function create(req, res, next) {
   }
 }
 
+export async function createCart(req, res, next) {
+  try {
+    const result = await service.createCartOrders(req.user._id, req.body);
+    return sendSuccess(res, {
+      statusCode: 201,
+      message: "Cart orders created successfully",
+      data: result,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function myOrders(req, res, next) {
   try {
     const { items, meta } = await service.getBuyerOrders(req.user._id, req.query);
@@ -58,6 +71,47 @@ export async function getById(req, res, next) {
     const order = await service.getOrderDetails(req.params.id, req.user);
     return sendSuccess(res, {
       message: "Order details fetched successfully",
+      data: order,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function confirm(req, res, next) {
+  try {
+    const order = await service.confirmOrder(req.user._id, req.params.id);
+    return sendSuccess(res, {
+      message: "Order confirmed by seller",
+      data: order,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function updateStatus(req, res, next) {
+  try {
+    const order = await service.updateSellerOrderStatus(
+      req.user._id,
+      req.params.id,
+      req.body?.status,
+      req.body?.rejectionReason || ""
+    );
+    return sendSuccess(res, {
+      message: `Order status updated to ${order.status}`,
+      data: order,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function collectCod(req, res, next) {
+  try {
+    const order = await service.collectCodPayment(req.user, req.params.id);
+    return sendSuccess(res, {
+      message: "Cash on Delivery payment recorded",
       data: order,
     });
   } catch (err) {

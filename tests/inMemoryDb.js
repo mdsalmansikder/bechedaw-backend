@@ -109,6 +109,12 @@ function evalExpr(doc, expr) {
   if (expr && typeof expr === "object") {
     if ("$eq" in expr) return eqVal(evalExpr(doc, expr.$eq[0]), evalExpr(doc, expr.$eq[1]));
     if ("$and" in expr) return expr.$and.every((e) => Boolean(evalExpr(doc, e)));
+    if ("$or" in expr) return expr.$or.some((e) => Boolean(evalExpr(doc, e)));
+    if ("$in" in expr) {
+      const target = evalExpr(doc, expr.$in[0]);
+      const list = evalExpr(doc, expr.$in[1]);
+      return Array.isArray(list) && list.some((item) => eqVal(target, item));
+    }
     if ("$cond" in expr) {
       const [cond, tVal, fVal] = expr.$cond;
       return evalExpr(doc, cond) ? evalExpr(doc, tVal) : evalExpr(doc, fVal);

@@ -1,10 +1,12 @@
 import { env, validateEnv } from "./src/config/env.js";
 import { closeDB, connectDB } from "./src/config/db.js";
+import { ensureDefaultProducts } from "./src/config/seedDefaultProducts.js";
 import { createApp } from "./src/app.js";
 
 async function startServer() {
   validateEnv();
-  await connectDB();
+  const db = await connectDB();
+  await ensureDefaultProducts(db);
 
   const app = createApp();
   const server = app.listen(env.port, () => {

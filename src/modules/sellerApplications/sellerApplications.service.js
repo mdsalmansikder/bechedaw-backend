@@ -1,15 +1,26 @@
 import { COLLECTIONS, getCollection } from "../../config/db.js";
 import { ApiError } from "../../utils/ApiError.js";
 import { buildPaginationMeta } from "../../utils/response.js";
+import { escapeRegex } from "../../utils/sanitize.js";
 import { isValidDocumentRef, parsePagination, toObjectId } from "../../utils/validators.js";
 import { createNotification } from "../notifications/notifications.service.js";
 
 export async function submitSellerApplication(currentUser, body) {
-  if (currentUser.role === "seller" && currentUser.sellerStatus === "approved") {
+  const normalizedRole =
+    typeof currentUser?.role === "string" ? currentUser.role.trim().toLowerCase() : "";
+  const normalizedSellerStatus =
+    typeof currentUser?.sellerStatus === "string"
+      ? currentUser.sellerStatus.trim().toLowerCase()
+      : "";
+
+  if (normalizedRole === "admin") {
+    throw new ApiError(403, "Admin accounts cannot apply to become a seller");
+  }
+  if (normalizedRole === "seller" && normalizedSellerStatus === "approved") {
     throw new ApiError(400, "Your account is already an approved seller");
   }
-  if (currentUser.role === "admin") {
-    throw new ApiError(400, "Admin accounts cannot apply to become a seller");
+  if (!["user", "seller"].includes(normalizedRole)) {
+    throw new ApiError(403, "Your account cannot submit a seller application");
   }
 
   const { businessName, businessDescription, nidOrDocument } = body;
@@ -57,11 +68,26 @@ export async function getMyApplications(userId) {
 
 export async function listAllApplications(query) {
   const appsCol = getCollection(COLLECTIONS.SELLER_APPLICATIONS);
+  const usersCol = getCollection(COLLECTIONS.USERS);
   const { page, limit, skip } = parsePagination(query, 20, 50);
   const match = {};
 
   if (query.status && ["pending", "approved", "rejected"].includes(query.status)) {
     match.status = query.status;
+  }
+
+  if (query.search && typeof query.search === "string" && query.search.trim()) {
+    const regex = new RegExp(escapeRegex(query.search.trim()), "i");
+    const matchingUsers = await usersCol
+      .find({ $or: [{ name: regex }, { email: regex }, { businessName: regex }] }, { projection: { _id: 1 } })
+      .limit(50)
+      .toArray();
+    const userIds = matchingUsers.map((u) => u._id);
+    match.$or = [
+      { businessName: regex },
+      { businessDescription: regex },
+      ...(userIds.length > 0 ? [{ userId: { $in: userIds } }] : []),
+    ];
   }
 
   const pipeline = [
@@ -75,7 +101,20 @@ export async function listAllApplications(query) {
         localField: "userId",
         foreignField: "_id",
         as: "applicant",
-        pipeline: [{ $project: { name: 1, email: 1, profileImage: 1, role: 1, sellerStatus: 1 } }],
+        pipeline: [
+          {
+            $project: {
+              name: 1,
+              email: 1,
+              profileImage: 1,
+              phone: 1,
+              address: 1,
+              role: 1,
+              sellerStatus: 1,
+              isBanned: 1,
+            },
+          },
+        ],
       },
     },
     { $unwind: { path: "$applicant", preserveNullAndEmptyArrays: true } },

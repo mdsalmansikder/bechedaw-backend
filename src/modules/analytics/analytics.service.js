@@ -90,8 +90,13 @@ export async function getSellerDashboardAnalytics(sellerId) {
                 $cond: [
                   {
                     $and: [
-                      { $eq: ["$paymentStatus", "paid"] },
-                      { $eq: ["$status", "confirmed"] },
+                      { $in: ["$status", ["confirmed", "processing", "ready_for_shipment"]] },
+                      {
+                        $or: [
+                          { $eq: ["$paymentStatus", "paid"] },
+                          { $eq: ["$paymentMethod", "cod"] },
+                        ],
+                      },
                     ],
                   },
                   1,
@@ -169,6 +174,7 @@ export async function getAdminDashboardAnalytics() {
   const listingsCol = getCollection(COLLECTIONS.LISTINGS);
   const ordersCol = getCollection(COLLECTIONS.ORDERS);
   const appsCol = getCollection(COLLECTIONS.SELLER_APPLICATIONS);
+  const categoriesCol = getCollection(COLLECTIONS.CATEGORIES);
 
   const [
     userCounts,
@@ -178,6 +184,12 @@ export async function getAdminDashboardAnalytics() {
     monthlyOrderTrends,
     popularCategories,
     applicationTrends,
+    monthlyAppTrends,
+    totalCategories,
+    activeCategories,
+    recentOrders,
+    recentApps,
+    recentListings,
   ] = await Promise.all([
     usersCol
       .aggregate([
@@ -205,6 +217,15 @@ export async function getAdminDashboardAnalytics() {
                 ],
               },
             },
+            rejectedSellers: {
+              $sum: {
+                $cond: [
+                  { $and: [{ $eq: ["$role", "seller"] }, { $eq: ["$sellerStatus", "rejected"] }] },
+                  1,
+                  0,
+                ],
+              },
+            },
           },
         },
       ])
@@ -221,6 +242,35 @@ export async function getAdminDashboardAnalytics() {
           $group: {
             _id: null,
             totalOrders: { $sum: 1 },
+            pendingOrders: {
+              $sum: {
+                $cond: [
+                  {
+                    $in: [
+                      "$status",
+                      ["pending", "confirmed", "processing", "ready_for_shipment", "shipped", "out_for_delivery"],
+                    ],
+                  },
+                  1,
+                  0,
+                ],
+              },
+            },
+            completedOrders: {
+              $sum: { $cond: [{ $eq: ["$status", "delivered"] }, 1, 0] },
+            },
+            paidOrders: {
+              $sum: { $cond: [{ $eq: ["$paymentStatus", "paid"] }, 1, 0] },
+            },
+            codOrders: {
+              $sum: { $cond: [{ $eq: ["$paymentMethod", "cod"] }, 1, 0] },
+            },
+            cancelledOrders: {
+              $sum: { $cond: [{ $eq: ["$status", "cancelled"] }, 1, 0] },
+            },
+            refundedOrders: {
+              $sum: { $cond: [{ $eq: ["$status", "refunded"] }, 1, 0] },
+            },
             totalRevenue: {
               $sum: { $cond: [{ $eq: ["$paymentStatus", "paid"] }, "$amount", 0] },
             },
@@ -286,6 +336,23 @@ export async function getAdminDashboardAnalytics() {
         { $project: { _id: 0, status: "$_id", count: 1 } },
       ])
       .toArray(),
+    appsCol
+      .aggregate([
+        {
+          $group: {
+            _id: { $dateToString: { format: "%Y-%m", date: "$createdAt" } },
+            count: { $sum: 1 },
+          },
+        },
+        { $sort: { _id: 1 } },
+        { $project: { _id: 0, month: "$_id", count: 1 } },
+      ])
+      .toArray(),
+    categoriesCol.countDocuments({}),
+    categoriesCol.countDocuments({ isActive: true }),
+    ordersCol.find({}, { projection: { _id: 1, status: 1, amount: 1, createdAt: 1 } }).sort({ createdAt: -1 }).limit(4).toArray(),
+    appsCol.find({}, { projection: { _id: 1, businessName: 1, status: 1, createdAt: 1 } }).sort({ createdAt: -1 }).limit(4).toArray(),
+    listingsCol.find({}, { projection: { _id: 1, title: 1, status: 1, createdAt: 1 } }).sort({ createdAt: -1 }).limit(4).toArray(),
   ]);
 
   const usersSummary = userCounts[0] || {
@@ -294,13 +361,94 @@ export async function getAdminDashboardAnalytics() {
     totalSellers: 0,
     pendingSellers: 0,
     approvedSellers: 0,
+    rejectedSellers: 0,
   };
-  const orderSummary = orderTotals[0] || { totalOrders: 0, totalRevenue: 0 };
+  const orderSummary = orderTotals[0] || {
+    totalOrders: 0,
+    pendingOrders: 0,
+    completedOrders: 0,
+    paidOrders: 0,
+    codOrders: 0,
+    cancelledOrders: 0,
+    refundedOrders: 0,
+    totalRevenue: 0,
+  };
+
+  const countByStatus = (arr, status) => arr.find((x) => x.status === status)?.count || 0;
   const totalListings = listingStatusDist.reduce((sum, item) => sum + item.count, 0);
-  const pendingSellerApplications =
-    applicationTrends.find((t) => t.status === "pending")?.count || 0;
+  const pendingListings = countByStatus(listingStatusDist, "pending");
+  const approvedListings = countByStatus(listingStatusDist, "approved") + countByStatus(listingStatusDist, "active");
+  const rejectedListings = countByStatus(listingStatusDist, "rejected");
+
+  const pendingSellerApplications = countByStatus(applicationTrends, "pending");
+  const approvedSellerApplications = countByStatus(applicationTrends, "approved");
+  const rejectedSellerApplications = countByStatus(applicationTrends, "rejected");
+
+  const recentActivities = [
+    ...recentOrders.map((o) => ({
+      id: String(o._id),
+      type: "order",
+      title: `Order #${String(o._id).slice(-6)} (${o.status})`,
+      detail: `Amount: ${o.amount} BDT`,
+      status: o.status,
+      createdAt: o.createdAt,
+    })),
+    ...recentApps.map((a) => ({
+      id: String(a._id),
+      type: "seller_application",
+      title: `Seller App: ${a.businessName}`,
+      detail: `Status: ${a.status}`,
+      status: a.status,
+      createdAt: a.createdAt,
+    })),
+    ...recentListings.map((l) => ({
+      id: String(l._id),
+      type: "listing",
+      title: `Listing: ${l.title}`,
+      detail: `Status: ${l.status}`,
+      status: l.status,
+      createdAt: l.createdAt,
+    })),
+  ]
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    .slice(0, 8);
 
   return {
+    // Nested structure consumed by AdminOverviewPage
+    users: usersSummary,
+    listings: {
+      totalListings,
+      pendingListings,
+      approvedListings,
+      rejectedListings,
+      statusDistribution: listingStatusDist,
+      monthlyTrends: monthlyListingTrends,
+    },
+    orders: {
+      totalOrders: orderSummary.totalOrders,
+      pendingOrders: orderSummary.pendingOrders,
+      completedOrders: orderSummary.completedOrders,
+      paidOrders: orderSummary.paidOrders,
+      codOrders: orderSummary.codOrders,
+      cancelledOrders: orderSummary.cancelledOrders,
+      refundedOrders: orderSummary.refundedOrders,
+      totalRevenue: orderSummary.totalRevenue,
+      monthlyTrends: monthlyOrderTrends,
+    },
+    categories: {
+      totalCategories,
+      activeCategories,
+    },
+    sellerApplications: {
+      pendingCount: pendingSellerApplications,
+      approvedCount: approvedSellerApplications,
+      rejectedCount: rejectedSellerApplications,
+      statusCounts: applicationTrends,
+      monthlyTrends: monthlyAppTrends,
+    },
+    popularCategories,
+    recentActivities,
+    // Flat compatibility fields
     ...usersSummary,
     totalListings,
     listingStatusDistribution: listingStatusDist,
@@ -308,7 +456,6 @@ export async function getAdminDashboardAnalytics() {
     totalRevenue: orderSummary.totalRevenue,
     monthlyListingTrends,
     monthlyOrderTrends,
-    popularCategories,
     pendingSellerApplications,
     sellerApplicationTrends: applicationTrends,
   };

@@ -7,6 +7,7 @@ import * as controller from "./payments.controller.js";
 const router = Router();
 
 // Webhook is mounted with express.raw() in app.js before express.json()
+router.get("/gateway-status", controller.gatewayStatus);
 router.post("/checkout", verifyToken, checkBannedUser, controller.checkout);
 router.get("/verify-session/:sessionId", verifyToken, checkBannedUser, controller.verifySession);
 router.get("/my-history", verifyToken, checkBannedUser, controller.myHistory);

@@ -23,7 +23,22 @@ export function parsePagination(query, defaultLimit = 12, maxLimit = 50) {
 }
 
 /**
- * Validate an HTTP/HTTPS URL or safe data URL for uploaded assets.
+ * Validate a strict HTTPS image URL (rejects Base64 data URIs and insecure http:// URLs).
+ */
+export function isValidHttpsImageUrl(value) {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed || /^data:/i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Validate an HTTP/HTTPS URL or safe data URL for uploaded private verification documents.
  */
 export function isValidUrlOrDataImage(value) {
   if (typeof value !== "string" || !value.trim()) return false;

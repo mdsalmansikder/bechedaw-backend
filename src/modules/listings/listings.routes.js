@@ -24,6 +24,7 @@ router.delete("/:id", verifyToken, checkBannedUser, verifyApprovedSeller, contro
 // Admin moderation routes
 router.patch("/:id/moderate", verifyToken, checkBannedUser, verifyAdmin, controller.moderate);
 router.patch("/:id/feature", verifyToken, checkBannedUser, verifyAdmin, controller.feature);
+router.patch("/:id/admin", verifyToken, checkBannedUser, verifyAdmin, controller.adminUpdate);
 router.delete("/:id/admin", verifyToken, checkBannedUser, verifyAdmin, controller.adminRemove);
 
 export default router;

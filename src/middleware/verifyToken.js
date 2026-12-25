@@ -3,6 +3,7 @@ import { env } from "../config/env.js";
 import { COLLECTIONS, getCollection } from "../config/db.js";
 import { ApiError } from "../utils/ApiError.js";
 import { sanitizeUserProfile } from "../utils/sanitize.js";
+import { isValidHttpsImageUrl } from "../utils/validators.js";
 
 let remoteJWKS = null;
 let customVerifier = null;
@@ -55,10 +56,10 @@ async function resolveMarketplaceUser(payload) {
     const now = new Date();
     const initialRole = payload.role === "seller" ? "seller" : "user";
     const newUserDoc = {
-      authUserId: authUserId || null,
+      ...(authUserId ? { authUserId } : {}),
       name: typeof payload.name === "string" && payload.name.trim() ? payload.name.trim() : email.split("@")[0],
       email,
-      profileImage: typeof payload.image === "string" ? payload.image : "",
+      profileImage: isValidHttpsImageUrl(payload.image) ? payload.image.trim() : "",
       phone: "",
       address: "",
       role: initialRole,
@@ -93,6 +94,10 @@ async function resolveMarketplaceUser(payload) {
     throw new ApiError(401, "Authenticated user profile could not be resolved");
   }
 
+  if (typeof user.role === "string") {
+    user.role = user.role.trim().toLowerCase();
+  }
+
   return sanitizeUserProfile(user);
 }
 
@@ -118,7 +123,10 @@ export async function verifyToken(req, _res, next) {
     let payload;
     try {
       payload = await verifyBetterAuthJwt(token);
-    } catch {
+    } catch (err) {
+      if (env.nodeEnv === "development") {
+        console.warn("[Auth] JWT verification failed:", err?.code || err?.message || "unknown error");
+      }
       throw new ApiError(401, "Invalid or expired authentication token");
     }
 

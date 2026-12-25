@@ -1,6 +1,6 @@
 import { COLLECTIONS, getCollection } from "../../config/db.js";
 import { ApiError } from "../../utils/ApiError.js";
-import { isValidUrlOrDataImage, toObjectId } from "../../utils/validators.js";
+import { isValidHttpsImageUrl, toObjectId } from "../../utils/validators.js";
 
 export async function listCategories({ includeInactive = false } = {}) {
   const col = getCollection(COLLECTIONS.CATEGORIES);
@@ -22,8 +22,8 @@ export async function createCategory(body) {
   if (!name || typeof name !== "string" || name.trim().length < 2) {
     throw new ApiError(400, "Category name is required and must be at least 2 characters");
   }
-  if (image && !isValidUrlOrDataImage(image)) {
-    throw new ApiError(400, "Invalid category image URL");
+  if (image && !isValidHttpsImageUrl(image)) {
+    throw new ApiError(400, "Invalid category image URL (must be HTTPS)");
   }
 
   const col = getCollection(COLLECTIONS.CATEGORIES);
@@ -61,10 +61,10 @@ export async function updateCategory(id, body) {
     updates.description = String(body.description).trim();
   }
   if (body.image !== undefined) {
-    if (body.image !== "" && !isValidUrlOrDataImage(body.image)) {
-      throw new ApiError(400, "Invalid category image URL");
+    if (body.image !== "" && !isValidHttpsImageUrl(body.image)) {
+      throw new ApiError(400, "Invalid category image URL (must be HTTPS)");
     }
-    updates.image = body.image;
+    updates.image = body.image.trim();
   }
   if (body.isActive !== undefined) {
     if (typeof body.isActive !== "boolean") {

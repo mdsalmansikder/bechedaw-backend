@@ -76,7 +76,7 @@ async function getWindowsDnsServers() {
       .trim()
       .split(",")
       .map((s) => s.trim())
-      .filter((s) => s && s !== "127.0.0.1");
+      .filter((s) => s && !/^127\./.test(s));
   } catch {
     return [];
   }
@@ -88,12 +88,112 @@ function isDnsSrvError(err) {
 }
 
 async function resolveSrvAndTxt(host, servers = null) {
-  const resolver = new dns.promises.Resolver();
+  const resolver = new dns.promises.Resolver({ timeout: 2500, tries: 1 });
   if (Array.isArray(servers) && servers.length > 0) {
     resolver.setServers(servers);
   }
   await resolver.resolveSrv(`_mongodb._tcp.${host}`);
-  await resolver.resolveTxt(host).catch(() => null);
+  await resolver.resolveTxt(host);
+}
+
+async function resolveStandardUriViaWindowsDns(srvUri) {
+  if (process.platform !== "win32") return null;
+  const host = extractSrvHost(srvUri);
+  if (!/^[a-zA-Z0-9.-]+$/.test(host)) return null;
+
+  let hosts = "";
+  let txtStr = "";
+
+  // Fast DNS-over-HTTPS lookup (<300ms) before spawning PowerShell
+  try {
+    const [srvRes, txtRes] = await Promise.all([
+      fetch(`https://cloudflare-dns.com/dns-query?name=_mongodb._tcp.${host}&type=SRV`, {
+        headers: { Accept: "application/dns-json" },
+        signal: AbortSignal.timeout(3000),
+      }),
+      fetch(`https://cloudflare-dns.com/dns-query?name=${host}&type=TXT`, {
+        headers: { Accept: "application/dns-json" },
+        signal: AbortSignal.timeout(3000),
+      }).catch(() => null),
+    ]);
+    if (srvRes?.ok) {
+      const srvJson = await srvRes.json();
+      const srvHosts = (srvJson?.Answer || [])
+        .filter((a) => a.type === 33 && typeof a.data === "string")
+        .map((a) => {
+          const parts = a.data.trim().split(/\s+/);
+          const port = parts[2];
+          const target = (parts[3] || "").replace(/\.$/, "");
+          return target && port ? `${target}:${port}` : null;
+        })
+        .filter(Boolean);
+      if (srvHosts.length > 0) {
+        hosts = srvHosts.join(",");
+        if (txtRes?.ok) {
+          const txtJson = await txtRes.json().catch(() => null);
+          txtStr = (txtJson?.Answer || [])
+            .filter((a) => a.type === 16 && typeof a.data === "string")
+            .map((a) => a.data.replace(/^"|"$/g, ""))
+            .join("&");
+        }
+      }
+    }
+  } catch {
+    // Fall through to PowerShell Resolve-DnsName fallback
+  }
+
+  if (!hosts) {
+    try {
+      const cmd =
+        `$srv = $null; $txt = $null; ` +
+        `foreach ($s in @('1.1.1.1', '8.8.8.8', $null)) { ` +
+        `  try { ` +
+        `    $argsSrv = @{ Name = '_mongodb._tcp.${host}'; Type = 'SRV'; DnsOnly = $true; ErrorAction = 'Stop' }; ` +
+        `    if ($s) { $argsSrv.Server = $s }; ` +
+        `    $srv = Resolve-DnsName @argsSrv | Where-Object { $_.NameTarget } | ForEach-Object { "$($_.NameTarget):$($_.Port)" }; ` +
+        `    if ($srv) { ` +
+        `      $argsTxt = @{ Name = '${host}'; Type = 'TXT'; DnsOnly = $true; ErrorAction = 'SilentlyContinue' }; ` +
+        `      if ($s) { $argsTxt.Server = $s }; ` +
+        `      $txt = (Resolve-DnsName @argsTxt | Select-Object -First 1 -ExpandProperty Strings) -join '&'; ` +
+        `      break ` +
+        `    } ` +
+        `  } catch {} ` +
+        `}; ` +
+        `Write-Output ("SRV=" + ($srv -join ',')); Write-Output ("TXT=" + $txt)`;
+      const { stdout } = await execFileAsync(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command", cmd],
+        { timeout: 25000 }
+      );
+      const srvMatch = stdout.match(/^SRV=(.+)$/m);
+      const txtMatch = stdout.match(/^TXT=(.*)$/m);
+      hosts = srvMatch?.[1]?.trim() || "";
+      txtStr = txtMatch?.[1]?.trim() || "";
+    } catch {
+      return null;
+    }
+  }
+
+  if (!hosts) return null;
+
+  try {
+    const parsed = new URL(srvUri.replace(/^mongodb\+srv:/i, "https:"));
+    const params = new URLSearchParams(txtStr);
+    if (!params.has("tls") && !params.has("ssl")) {
+      params.set("tls", "true");
+    }
+    parsed.searchParams.forEach((value, key) => {
+      params.set(key, value);
+    });
+    const authPart = parsed.username
+      ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ""}@`
+      : "";
+    const pathname = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname : "/";
+    const query = params.toString();
+    return `mongodb://${authPart}${hosts}${pathname}${query ? `?${query}` : ""}`;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -103,6 +203,10 @@ async function resolveSrvAndTxt(host, servers = null) {
 async function ensureSrvDnsResolution(srvHost) {
   if (env.mongodbDnsServers.length > 0) {
     dns.setServers(env.mongodbDnsServers);
+    return;
+  }
+
+  if (process.platform !== "win32") {
     return;
   }
 
@@ -169,18 +273,18 @@ export async function connectDB(uri = env.mongodbUri, dbName = env.dbName) {
   try {
     return await connectWithUri(trimmedUri, resolvedDbName);
   } catch (err) {
-    if (
-      trimmedUri.startsWith("mongodb+srv://") &&
-      isDnsSrvError(err) &&
-      env.mongodbUriStandard
-    ) {
-      const standardUri = validateMongoUri(env.mongodbUriStandard);
-      try {
-        return await connectWithUri(standardUri, resolvedDbName);
-      } catch (fallbackErr) {
-        throw new Error(
-          `MongoDB connection failed (${resolvedDbName}): ${redactMongoUri(fallbackErr?.message)}`
-        );
+    if (trimmedUri.startsWith("mongodb+srv://") && isDnsSrvError(err)) {
+      const fallbackRaw =
+        env.mongodbUriStandard || (await resolveStandardUriViaWindowsDns(trimmedUri));
+      if (fallbackRaw) {
+        const standardUri = validateMongoUri(fallbackRaw);
+        try {
+          return await connectWithUri(standardUri, resolvedDbName);
+        } catch (fallbackErr) {
+          throw new Error(
+            `MongoDB connection failed (${resolvedDbName}): ${redactMongoUri(fallbackErr?.message)}`
+          );
+        }
       }
     }
 

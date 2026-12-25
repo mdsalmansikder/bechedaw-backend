@@ -52,6 +52,13 @@ export async function myHistory(req, res, next) {
   }
 }
 
+export async function gatewayStatus(_req, res) {
+  return sendSuccess(res, {
+    message: "Payment gateway capabilities",
+    data: service.getGatewayCapabilities(),
+  });
+}
+
 export async function adminAll(req, res, next) {
   try {
     const { items, meta } = await service.getAdminPayments(req.query);

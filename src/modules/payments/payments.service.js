@@ -6,13 +6,46 @@ import { ApiError } from "../../utils/ApiError.js";
 import { buildPaginationMeta } from "../../utils/response.js";
 import { parsePagination, toObjectId } from "../../utils/validators.js";
 import { createNotification } from "../notifications/notifications.service.js";
+import { reserveListingStockOnOrder } from "../orders/orders.service.js";
+
+function isValidStripeSecretKey(key) {
+  return (
+    typeof key === "string" &&
+    /^(sk|rk)_(test|live)_[A-Za-z0-9]{10,}/.test(key) &&
+    !key.includes("your_stripe")
+  );
+}
+
+function isValidStripeWebhookSecret(secret) {
+  return (
+    typeof secret === "string" &&
+    /^whsec_[A-Za-z0-9]{10,}/.test(secret) &&
+    !secret.includes("your_stripe")
+  );
+}
+
+export function getGatewayCapabilities() {
+  const stripeConfigured = isValidStripeSecretKey(env.stripeSecretKey);
+  const webhookConfigured = isValidStripeWebhookSecret(env.stripeWebhookSecret);
+  const stripeMode = stripeConfigured
+    ? env.stripeSecretKey.includes("_test_")
+      ? "test"
+      : "live"
+    : null;
+  return {
+    stripeConfigured,
+    webhookConfigured,
+    stripeMode,
+    codEnabled: true,
+  };
+}
 
 let stripeInstance = null;
 
 function getStripe() {
   if (!stripeInstance) {
-    if (!env.stripeSecretKey) {
-      throw new ApiError(500, "Stripe is not configured on the server");
+    if (!isValidStripeSecretKey(env.stripeSecretKey)) {
+      throw new ApiError(503, "Stripe secret key is not configured on the server");
     }
     stripeInstance = new Stripe(env.stripeSecretKey);
   }
@@ -90,7 +123,16 @@ export async function initiateCheckout(buyerId, body) {
     metadata: {
       orderId: String(order._id),
       buyerId: String(buyerObjId),
+      sellerId: String(order.sellerId),
       transactionId,
+    },
+    payment_intent_data: {
+      metadata: {
+        orderId: String(order._id),
+        buyerId: String(buyerObjId),
+        sellerId: String(order.sellerId),
+        transactionId,
+      },
     },
     success_url: resolvedSuccessUrl,
     cancel_url: resolvedCancelUrl,
@@ -98,9 +140,12 @@ export async function initiateCheckout(buyerId, body) {
 
   await paymentsCol.insertOne({
     orderId: order._id,
+    buyerId: order.buyerId,
+    sellerId: order.sellerId,
     transactionId,
     stripeSessionId: session.id,
     amount: authoritativeAmount,
+    currency: "bdt",
     method: "stripe",
     status: "pending",
     gatewayResponse: null,
@@ -118,7 +163,17 @@ export async function finalizePaidOrder({ orderId, stripeSessionId, transactionI
   const orderObjId = toObjectId(orderId, "orderId");
   const ordersCol = getCollection(COLLECTIONS.ORDERS);
   const paymentsCol = getCollection(COLLECTIONS.PAYMENTS);
-  const listingsCol = getCollection(COLLECTIONS.LISTINGS);
+
+  const existingBefore = await ordersCol.findOne({ _id: orderObjId });
+  if (!existingBefore) {
+    throw new ApiError(404, "Order not found");
+  }
+  if (existingBefore.paymentStatus === "paid") {
+    return { order: existingBefore, alreadyProcessed: true };
+  }
+  if (["cancelled", "refunded"].includes(existingBefore.status)) {
+    throw new ApiError(409, "Order cannot be marked as paid in its current state");
+  }
 
   const now = new Date();
   const updatedOrder = await ordersCol.findOneAndUpdate(
@@ -131,6 +186,7 @@ export async function finalizePaidOrder({ orderId, stripeSessionId, transactionI
       $set: {
         paymentStatus: "paid",
         status: "confirmed",
+        stockReserved: true,
         updatedAt: now,
       },
     },
@@ -150,6 +206,9 @@ export async function finalizePaidOrder({ orderId, stripeSessionId, transactionI
     {
       $set: {
         status: "paid",
+        currency: "bdt",
+        buyerId: updatedOrder.buyerId,
+        sellerId: updatedOrder.sellerId,
         gatewayResponse: gatewayResponse || {},
       },
     },
@@ -159,9 +218,12 @@ export async function finalizePaidOrder({ orderId, stripeSessionId, transactionI
   if (!paymentUpdate) {
     await paymentsCol.insertOne({
       orderId: orderObjId,
+      buyerId: updatedOrder.buyerId,
+      sellerId: updatedOrder.sellerId,
       transactionId: transactionId || `TXN-${crypto.randomUUID()}`,
       stripeSessionId,
       amount: updatedOrder.amount,
+      currency: "bdt",
       method: "stripe",
       status: "paid",
       gatewayResponse: gatewayResponse || {},
@@ -169,10 +231,9 @@ export async function finalizePaidOrder({ orderId, stripeSessionId, transactionI
     });
   }
 
-  await listingsCol.updateOne(
-    { _id: updatedOrder.listingId },
-    { $set: { status: "sold", updatedAt: now } }
-  );
+  if (!existingBefore.stockReserved) {
+    await reserveListingStockOnOrder(updatedOrder.listingId, updatedOrder.quantity || 1);
+  }
 
   await Promise.all([
     createNotification({
@@ -225,11 +286,39 @@ export async function handleStripeWebhook(rawBody, signature) {
     }
   } else if (event.type === "checkout.session.expired" || event.type === "payment_intent.payment_failed") {
     const obj = event.data.object;
-    if (obj.id) {
-      await getCollection(COLLECTIONS.PAYMENTS).updateOne(
-        { stripeSessionId: obj.id, status: "pending" },
-        { $set: { status: "failed", gatewayResponse: { eventId: event.id } } }
+    const matchClauses = [];
+    if (obj.id) matchClauses.push({ stripeSessionId: obj.id });
+    if (obj.metadata?.transactionId) matchClauses.push({ transactionId: obj.metadata.transactionId });
+    if (obj.metadata?.orderId) {
+      try {
+        matchClauses.push({ orderId: toObjectId(obj.metadata.orderId, "orderId") });
+      } catch {
+        // Ignore invalid orderId metadata
+      }
+    }
+    if (matchClauses.length > 0) {
+      await getCollection(COLLECTIONS.PAYMENTS).updateMany(
+        { $or: matchClauses, status: "pending" },
+        {
+          $set: {
+            status: "failed",
+            gatewayResponse: { eventId: event.id, eventType: event.type },
+          },
+        }
       );
+    }
+    if (obj.metadata?.buyerId) {
+      try {
+        await createNotification({
+          userId: toObjectId(obj.metadata.buyerId, "buyerId"),
+          type: "payment_failed",
+          title: event.type === "checkout.session.expired" ? "Checkout Expired" : "Payment Failed",
+          message: "Your Stripe payment was not completed. You can retry payment from Order Details.",
+          metadata: obj.metadata?.orderId ? { orderId: obj.metadata.orderId } : {},
+        });
+      } catch {
+        // Ignore invalid buyerId metadata
+      }
     }
   }
 
@@ -249,16 +338,19 @@ export async function verifyCheckoutSession(buyerId, sessionId) {
   if (String(session.metadata.buyerId) !== String(buyerId)) {
     throw new ApiError(403, "Forbidden: session does not belong to current user");
   }
-  if (session.payment_status !== "paid") {
-    throw new ApiError(400, `Payment is not completed (status: ${session.payment_status})`);
+
+  const order = await getCollection(COLLECTIONS.ORDERS).findOne({
+    _id: toObjectId(session.metadata.orderId, "orderId"),
+  });
+  if (!order) {
+    throw new ApiError(404, "Order not found");
   }
 
-  return finalizePaidOrder({
-    orderId: session.metadata.orderId,
-    stripeSessionId: session.id,
-    transactionId: session.metadata.transactionId,
-    gatewayResponse: { paymentIntent: session.payment_intent, verifiedVia: "session_retrieve" },
-  });
+  return {
+    order,
+    stripePaymentStatus: session.payment_status,
+    webhookConfirmed: order.paymentStatus === "paid",
+  };
 }
 
 export async function getMyPaymentHistory(userId, query) {
@@ -307,6 +399,9 @@ export async function getAdminPayments(query) {
   if (query.status && ["pending", "paid", "failed", "refunded"].includes(query.status)) {
     match.status = query.status;
   }
+  if (query.method && ["stripe", "cod"].includes(query.method)) {
+    match.method = query.method;
+  }
 
   const pipeline = [
     { $match: match },
@@ -322,6 +417,26 @@ export async function getAdminPayments(query) {
       },
     },
     { $unwind: { path: "$order", preserveNullAndEmptyArrays: true } },
+    {
+      $lookup: {
+        from: COLLECTIONS.USERS,
+        localField: "order.buyerId",
+        foreignField: "_id",
+        as: "buyer",
+        pipeline: [{ $project: { name: 1, email: 1 } }],
+      },
+    },
+    { $unwind: { path: "$buyer", preserveNullAndEmptyArrays: true } },
+    {
+      $lookup: {
+        from: COLLECTIONS.USERS,
+        localField: "order.sellerId",
+        foreignField: "_id",
+        as: "seller",
+        pipeline: [{ $project: { name: 1, email: 1, businessName: 1 } }],
+      },
+    },
+    { $unwind: { path: "$seller", preserveNullAndEmptyArrays: true } },
   ];
 
   const [items, totalItems] = await Promise.all([

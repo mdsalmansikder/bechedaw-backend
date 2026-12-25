@@ -1,8 +1,9 @@
-import { COLLECTIONS, getCollection } from "../../config/db.js";
+import { ObjectId } from "mongodb";
+import { COLLECTIONS, getCollection, getDB } from "../../config/db.js";
 import { ApiError } from "../../utils/ApiError.js";
 import { buildPaginationMeta } from "../../utils/response.js";
 import { escapeRegex, sanitizeUserProfile } from "../../utils/sanitize.js";
-import { isValidUrlOrDataImage, parsePagination, toObjectId } from "../../utils/validators.js";
+import { isValidHttpsImageUrl, parsePagination, toObjectId } from "../../utils/validators.js";
 import { createNotification } from "../notifications/notifications.service.js";
 
 export async function getUserProfile(userId) {
@@ -26,10 +27,10 @@ export async function updateUserProfile(currentUser, body) {
   }
 
   if (body.profileImage !== undefined) {
-    if (body.profileImage !== "" && !isValidUrlOrDataImage(body.profileImage)) {
-      throw new ApiError(400, "Invalid profileImage URL or base64 image");
+    if (body.profileImage !== "" && !isValidHttpsImageUrl(body.profileImage)) {
+      throw new ApiError(400, "profileImage must be a valid HTTPS image URL (Base64 images are not allowed)");
     }
-    updates.profileImage = body.profileImage;
+    updates.profileImage = body.profileImage.trim();
   }
 
   if (body.phone !== undefined) {
@@ -117,22 +118,164 @@ export async function listUsers(query) {
 export async function getAdminUserDetails(userId) {
   const usersCol = getCollection(COLLECTIONS.USERS);
   const ordersCol = getCollection(COLLECTIONS.ORDERS);
+  const appsCol = getCollection(COLLECTIONS.SELLER_APPLICATIONS);
   const _id = toObjectId(userId, "userId");
+  const idVariants = [_id, String(_id)];
 
   const user = await usersCol.findOne({ _id }, { projection: { password: 0 } });
   if (!user) {
     throw new ApiError(404, "User not found");
   }
 
-  const orders = await ordersCol
-    .find({ $or: [{ buyerId: _id }, { sellerId: _id }] })
-    .sort({ createdAt: -1 })
-    .limit(20)
-    .toArray();
+  let authUser = null;
+  try {
+    const authUsersCol = getDB().collection("user");
+    const authQueries = [];
+    if (user.authUserId) {
+      authQueries.push({ _id: user.authUserId });
+      if (ObjectId.isValid(user.authUserId)) {
+        authQueries.push({ _id: new ObjectId(user.authUserId) });
+      }
+    }
+    if (user.email) {
+      authQueries.push({ email: String(user.email).toLowerCase().trim() });
+    }
+    if (authQueries.length > 0) {
+      authUser = await authUsersCol.findOne(
+        authQueries.length === 1 ? authQueries[0] : { $or: authQueries },
+        { projection: { name: 1, email: 1, image: 1, emailVerified: 1, createdAt: 1, updatedAt: 1 } }
+      );
+    }
+  } catch {
+    authUser = null;
+  }
+
+  const [latestApp, rawOrders] = await Promise.all([
+    appsCol.find({ userId: { $in: idVariants } }).sort({ createdAt: -1 }).limit(1).toArray(),
+    ordersCol
+      .aggregate([
+        {
+          $match: {
+            $or: [{ buyerId: { $in: idVariants } }, { sellerId: { $in: idVariants } }],
+          },
+        },
+        { $sort: { createdAt: -1 } },
+        { $limit: 20 },
+        {
+          $lookup: {
+            from: COLLECTIONS.LISTINGS,
+            localField: "listingId",
+            foreignField: "_id",
+            as: "listing",
+            pipeline: [{ $project: { title: 1, images: 1, price: 1, condition: 1, status: 1 } }],
+          },
+        },
+        { $unwind: { path: "$listing", preserveNullAndEmptyArrays: true } },
+        {
+          $lookup: {
+            from: COLLECTIONS.USERS,
+            localField: "buyerId",
+            foreignField: "_id",
+            as: "buyer",
+            pipeline: [{ $project: { name: 1, email: 1, profileImage: 1 } }],
+          },
+        },
+        { $unwind: { path: "$buyer", preserveNullAndEmptyArrays: true } },
+        {
+          $lookup: {
+            from: COLLECTIONS.USERS,
+            localField: "sellerId",
+            foreignField: "_id",
+            as: "seller",
+            pipeline: [{ $project: { name: 1, email: 1, businessName: 1, profileImage: 1 } }],
+          },
+        },
+        { $unwind: { path: "$seller", preserveNullAndEmptyArrays: true } },
+      ])
+      .toArray(),
+  ]);
+
+  const sellerApp = latestApp[0] || null;
+  const safeUser = sanitizeUserProfile(user);
+  const normalizedRole =
+    typeof safeUser.role === "string" ? safeUser.role.trim().toLowerCase() : "user";
+  const resolvedProfileImage =
+    safeUser.profileImage ||
+    (isValidHttpsImageUrl(authUser?.image) ? authUser.image.trim() : "");
+
+  const businessName = (safeUser.businessName || sellerApp?.businessName || "").trim();
+  const businessDescription = (
+    safeUser.businessDescription ||
+    sellerApp?.businessDescription ||
+    ""
+  ).trim();
+  const businessAddress = (
+    safeUser.businessAddress ||
+    sellerApp?.businessAddress ||
+    safeUser.address ||
+    ""
+  ).trim();
+  const businessPhone = (
+    safeUser.businessPhone ||
+    sellerApp?.businessPhone ||
+    safeUser.phone ||
+    ""
+  ).trim();
+  const businessCategory = (
+    safeUser.businessCategory ||
+    sellerApp?.businessCategory ||
+    sellerApp?.category ||
+    ""
+  ).trim();
+
+  const hasBusinessContext = Boolean(
+    normalizedRole === "seller" ||
+      safeUser.sellerStatus ||
+      sellerApp ||
+      businessName ||
+      businessDescription
+  );
+
+  const businessInfo = hasBusinessContext
+    ? {
+        businessName,
+        businessDescription,
+        businessAddress,
+        businessPhone,
+        businessCategory,
+        applicationStatus: sellerApp?.status || safeUser.sellerStatus || null,
+        rejectionReason: sellerApp?.rejectionReason || "",
+        submittedAt: sellerApp?.createdAt || null,
+        reviewedAt: sellerApp?.reviewedAt || null,
+      }
+    : null;
+
+  const userIdStr = String(_id);
+  const recentOrders = rawOrders.map((ord) => {
+    const isSeller = String(ord.sellerId) === userIdStr;
+    const isBuyer = String(ord.buyerId) === userIdStr;
+    return {
+      ...ord,
+      orderNumber: ord.orderNumber || `#${String(ord._id).slice(-6).toUpperCase()}`,
+      productTitle: ord.listing?.title || ord.productTitle || "Product unavailable",
+      userRoleInOrder:
+        isBuyer && isSeller ? "buyer & seller" : isSeller ? "seller" : "buyer",
+    };
+  });
 
   return {
-    user: sanitizeUserProfile(user),
-    recentOrders: orders,
+    user: {
+      ...safeUser,
+      name: safeUser.name || authUser?.name || "",
+      email: safeUser.email || authUser?.email || "",
+      profileImage: resolvedProfileImage,
+      role: normalizedRole,
+      sellerStatus: safeUser.sellerStatus || null,
+      isBanned: safeUser.isBanned === true,
+      createdAt: safeUser.createdAt || authUser?.createdAt || null,
+    },
+    businessInfo,
+    recentOrders,
   };
 }
 

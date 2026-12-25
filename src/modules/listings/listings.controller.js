@@ -106,9 +106,25 @@ export async function listAdminAll(req, res, next) {
 
 export async function moderate(req, res, next) {
   try {
-    const listing = await service.moderateListing(req.params.id, req.body.status);
+    const listing = await service.moderateListing(
+      req.params.id,
+      req.body.status,
+      req.body.rejectionReason
+    );
     return sendSuccess(res, {
       message: `Listing ${listing.status} successfully`,
+      data: listing,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function adminUpdate(req, res, next) {
+  try {
+    const listing = await service.adminUpdateListing(req.params.id, req.body);
+    return sendSuccess(res, {
+      message: "Listing updated by administrator",
       data: listing,
     });
   } catch (err) {

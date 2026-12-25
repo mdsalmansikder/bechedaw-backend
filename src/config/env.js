@@ -18,7 +18,10 @@ const parseCsv = (value) =>
     .map((item) => item.trim())
     .filter(Boolean);
 
-const parseOrigins = (value) => parseCsv(value || "http://localhost:3000");
+const parseOrigins = (value) =>
+  parseCsv(value || "http://localhost:3000").map((origin) => origin.replace(/\/+$/, ""));
+
+const stripTrailingSlash = (value) => String(value || "").trim().replace(/\/+$/, "");
 
 export const env = {
   port: Number(process.env.PORT) || 5000,
@@ -28,11 +31,12 @@ export const env = {
   mongodbDnsServers: parseCsv(process.env.MONGODB_DNS_SERVERS),
   dbName: (process.env.DB_NAME || "bechedaw_db").trim(),
   clientUrls: parseOrigins(process.env.CLIENT_URL),
-  betterAuthUrl: (process.env.BETTER_AUTH_URL || "http://localhost:3000").replace(/\/+$/, ""),
-  jwtIssuer: process.env.JWT_ISSUER || process.env.BETTER_AUTH_URL || "http://localhost:3000",
-  jwtAudience: process.env.JWT_AUDIENCE || process.env.BETTER_AUTH_URL || "http://localhost:3000",
-  geminiApiKey: process.env.GEMINI_API_KEY || "",
-  geminiModel: process.env.GEMINI_MODEL || "gemini-2.5-flash",
+  betterAuthUrl: stripTrailingSlash(process.env.BETTER_AUTH_URL || "http://localhost:3000"),
+  jwtIssuer: stripTrailingSlash(process.env.JWT_ISSUER || process.env.BETTER_AUTH_URL || "http://localhost:3000"),
+  jwtAudience: stripTrailingSlash(process.env.JWT_AUDIENCE || process.env.BETTER_AUTH_URL || "http://localhost:3000"),
+  geminiApiKey: (process.env.GEMINI_API_KEY || "").trim(),
+  geminiModel: (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim(),
+  imgbbApiKey: (process.env.IMGBB_API_KEY || "").trim(),
   paymentGateway: process.env.PAYMENT_GATEWAY || "stripe",
   stripeSecretKey: process.env.STRIPE_SECRET_KEY || "",
   stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET || "",
@@ -47,8 +51,8 @@ export function validateEnv() {
   }
 
   if (env.nodeEnv === "production") {
-    const recommended = ["BETTER_AUTH_URL", "JWT_ISSUER", "JWT_AUDIENCE"];
-    const missing = recommended.filter((key) => !process.env[key]);
+    const required = ["CLIENT_URL", "BETTER_AUTH_URL"];
+    const missing = required.filter((key) => !process.env[key]);
     if (missing.length > 0) {
       throw new Error(`Missing required production environment variables: ${missing.join(", ")}`);
     }

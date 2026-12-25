@@ -34,5 +34,11 @@ export function escapeRegex(str) {
 export function sanitizeUserProfile(user) {
   if (!user) return null;
   const { password, ...safeUser } = user;
-  return safeUser;
+  return {
+    ...safeUser,
+    ...(typeof safeUser.role === "string"
+      ? { role: safeUser.role.trim().toLowerCase() }
+      : {}),
+    isBanned: safeUser.isBanned === true,
+  };
 }

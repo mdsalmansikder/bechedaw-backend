@@ -19,9 +19,11 @@ import wishlistRoutes from "./modules/wishlist/wishlist.routes.js";
 import notificationsRoutes from "./modules/notifications/notifications.routes.js";
 import analyticsRoutes from "./modules/analytics/analytics.routes.js";
 import aiRoutes from "./modules/aiAssistant/aiAssistant.routes.js";
+import uploadsRoutes from "./modules/uploads/uploads.routes.js";
 
 export function createApp() {
   const app = express();
+  app.set("trust proxy", 1);
 
   app.use(
     cors({
@@ -84,6 +86,7 @@ export function createApp() {
   app.use("/api/notifications", notificationsRoutes);
   app.use("/api/analytics", analyticsRoutes);
   app.use("/api/ai", aiRoutes);
+  app.use("/api/uploads", uploadsRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
